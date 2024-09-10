@@ -1,6 +1,13 @@
-const { hashPassword, comparePassword } = require('./password');
+/**
+ * Utility modules barrel export
+ */
+
+const password = require('./password');
+const validation = require('./validation');
+const errors = require('./errors');
 
 module.exports = {
-    hashPassword,
-    comparePassword
+  ...password,
+  ...validation,
+  ...errors
 };
