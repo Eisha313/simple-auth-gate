@@ -1,160 +1,107 @@
-/**
- * Input validation utilities
- */
+const { ValidationError } = require('./errors');
 
-/**
- * Validate email format
- * @param {string} email - Email to validate
- * @returns {boolean} True if valid email format
- */
-function isValidEmail(email) {
+const EMAIL_REGEX = /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$/;
+
+const PASSWORD_MIN_LENGTH = 8;
+const PASSWORD_MAX_LENGTH = 128;
+
+function validateEmail(email) {
   if (!email || typeof email !== 'string') {
-    return false;
+    throw new ValidationError('Email is required');
   }
-  
-  const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-  return emailRegex.test(email.trim());
+
+  const trimmedEmail = email.trim().toLowerCase();
+
+  if (trimmedEmail.length === 0) {
+    throw new ValidationError('Email cannot be empty');
+  }
+
+  if (trimmedEmail.length > 254) {
+    throw new ValidationError('Email is too long');
+  }
+
+  if (!EMAIL_REGEX.test(trimmedEmail)) {
+    throw new ValidationError('Invalid email format');
+  }
+
+  return trimmedEmail;
 }
 
-/**
- * Validate password strength
- * @param {string} password - Password to validate
- * @returns {object} Validation result with isValid and errors
- */
 function validatePassword(password) {
-  const errors = [];
-  
   if (!password || typeof password !== 'string') {
-    return { isValid: false, errors: ['Password is required'] };
+    throw new ValidationError('Password is required');
   }
-  
-  if (password.length < 8) {
-    errors.push('Password must be at least 8 characters long');
+
+  if (password.length < PASSWORD_MIN_LENGTH) {
+    throw new ValidationError(`Password must be at least ${PASSWORD_MIN_LENGTH} characters long`);
   }
-  
-  if (password.length > 128) {
-    errors.push('Password must not exceed 128 characters');
+
+  if (password.length > PASSWORD_MAX_LENGTH) {
+    throw new ValidationError(`Password cannot exceed ${PASSWORD_MAX_LENGTH} characters`);
   }
-  
-  if (!/[a-z]/.test(password)) {
-    errors.push('Password must contain at least one lowercase letter');
+
+  const hasUpperCase = /[A-Z]/.test(password);
+  const hasLowerCase = /[a-z]/.test(password);
+  const hasNumbers = /\d/.test(password);
+
+  if (!hasUpperCase || !hasLowerCase || !hasNumbers) {
+    throw new ValidationError('Password must contain at least one uppercase letter, one lowercase letter, and one number');
   }
-  
-  if (!/[A-Z]/.test(password)) {
-    errors.push('Password must contain at least one uppercase letter');
-  }
-  
-  if (!/\d/.test(password)) {
-    errors.push('Password must contain at least one number');
-  }
-  
-  return {
-    isValid: errors.length === 0,
-    errors
-  };
+
+  return password;
 }
 
-/**
- * Sanitize string input
- * @param {string} input - Input to sanitize
- * @returns {string} Sanitized string
- */
-function sanitizeString(input) {
-  if (!input || typeof input !== 'string') {
-    return '';
-  }
-  
-  return input
-    .trim()
-    .replace(/[<>]/g, '') // Remove angle brackets to prevent basic XSS
-    .substring(0, 1000); // Limit length
-}
-
-/**
- * Validate registration input
- * @param {object} data - Registration data
- * @returns {object} Validation result
- */
-function validateRegistration(data) {
-  const errors = [];
-  
+function validateRegistrationInput(data) {
   if (!data || typeof data !== 'object') {
-    return { isValid: false, errors: ['Invalid input data'] };
+    throw new ValidationError('Invalid input data');
   }
-  
-  const { email, password, name } = data;
-  
-  // Validate email
-  if (!email) {
-    errors.push('Email is required');
-  } else if (!isValidEmail(email)) {
-    errors.push('Invalid email format');
+
+  const email = validateEmail(data.email);
+  const password = validatePassword(data.password);
+
+  // Validate password confirmation if provided
+  if (data.confirmPassword !== undefined && data.password !== data.confirmPassword) {
+    throw new ValidationError('Passwords do not match');
   }
-  
-  // Validate password
-  const passwordValidation = validatePassword(password);
-  if (!passwordValidation.isValid) {
-    errors.push(...passwordValidation.errors);
-  }
-  
-  // Validate name (optional but if provided must be valid)
-  if (name !== undefined && name !== null) {
-    if (typeof name !== 'string') {
-      errors.push('Name must be a string');
-    } else if (name.trim().length > 100) {
-      errors.push('Name must not exceed 100 characters');
-    }
-  }
-  
-  return {
-    isValid: errors.length === 0,
-    errors,
-    sanitizedData: {
-      email: sanitizeString(email).toLowerCase(),
-      password, // Don't sanitize password as it may contain special chars
-      name: name ? sanitizeString(name) : undefined
-    }
-  };
+
+  return { email, password };
 }
 
-/**
- * Validate login input
- * @param {object} data - Login data
- * @returns {object} Validation result
- */
-function validateLogin(data) {
-  const errors = [];
-  
+function validateLoginInput(data) {
   if (!data || typeof data !== 'object') {
-    return { isValid: false, errors: ['Invalid input data'] };
+    throw new ValidationError('Invalid input data');
   }
-  
-  const { email, password } = data;
-  
-  if (!email) {
-    errors.push('Email is required');
-  } else if (!isValidEmail(email)) {
-    errors.push('Invalid email format');
+
+  const email = validateEmail(data.email);
+
+  if (!data.password || typeof data.password !== 'string') {
+    throw new ValidationError('Password is required');
   }
-  
-  if (!password) {
-    errors.push('Password is required');
+
+  // Don't validate password strength for login - just check it exists
+  if (data.password.length === 0) {
+    throw new ValidationError('Password cannot be empty');
   }
-  
-  return {
-    isValid: errors.length === 0,
-    errors,
-    sanitizedData: {
-      email: sanitizeString(email).toLowerCase(),
-      password
-    }
-  };
+
+  return { email, password: data.password };
+}
+
+function sanitizeUser(user) {
+  if (!user) {
+    return null;
+  }
+
+  const { password, ...sanitized } = user.toObject ? user.toObject() : user;
+  return sanitized;
 }
 
 module.exports = {
-  isValidEmail,
+  validateEmail,
   validatePassword,
-  sanitizeString,
-  validateRegistration,
-  validateLogin
+  validateRegistrationInput,
+  validateLoginInput,
+  sanitizeUser,
+  EMAIL_REGEX,
+  PASSWORD_MIN_LENGTH,
+  PASSWORD_MAX_LENGTH
 };

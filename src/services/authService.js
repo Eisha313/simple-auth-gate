@@ -1,115 +1,105 @@
 const User = require('../models/User');
-const { hashPassword, comparePassword } = require('../utils/password');
 const { generateToken } = require('../config/jwt');
+const { hashPassword, comparePassword } = require('../utils/password');
+const { validateRegistrationInput, validateLoginInput, sanitizeUser } = require('../utils/validation');
+const { AuthenticationError, ConflictError, NotFoundError } = require('../utils/errors');
 
 class AuthService {
-  /**
-   * Register a new user
-   * @param {Object} userData - User registration data
-   * @param {string} userData.email - User email
-   * @param {string} userData.password - User password
-   * @param {string} userData.name - User name
-   * @returns {Promise<Object>} Created user and token
-   */
-  async register({ email, password, name }) {
+  async register(userData) {
+    // Validate input - throws ValidationError if invalid
+    const { email, password } = validateRegistrationInput(userData);
+
     // Check if user already exists
-    const existingUser = await User.findByEmail(email);
+    const existingUser = await User.findOne({ email });
     if (existingUser) {
-      const error = new Error('User with this email already exists');
-      error.statusCode = 409;
-      throw error;
+      throw new ConflictError('User with this email already exists');
     }
 
-    // Validate email format
-    if (!this.isValidEmail(email)) {
-      const error = new Error('Invalid email format');
-      error.statusCode = 400;
-      throw error;
-    }
-
-    // Validate password strength
-    const passwordValidation = this.validatePassword(password);
-    if (!passwordValidation.isValid) {
-      const error = new Error(passwordValidation.message);
-      error.statusCode = 400;
-      throw error;
-    }
-
-    // Hash password and create user
+    // Hash password
     const hashedPassword = await hashPassword(password);
-    const user = await User.create({
-      email: email.toLowerCase().trim(),
-      password: hashedPassword,
-      name: name ? name.trim() : null
+
+    // Create user
+    const user = new User({
+      email,
+      password: hashedPassword
     });
 
-    // Generate JWT token
-    const token = generateToken({
-      userId: user.id,
-      email: user.email
-    });
+    await user.save();
+
+    // Generate token
+    const token = generateToken({ userId: user._id, email: user.email });
 
     return {
-      user: this.sanitizeUser(user),
+      user: sanitizeUser(user),
       token
     };
   }
 
-  /**
-   * Validate email format
-   * @param {string} email - Email to validate
-   * @returns {boolean}
-   */
-  isValidEmail(email) {
-    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    return emailRegex.test(email);
+  async login(credentials) {
+    // Validate input - throws ValidationError if invalid
+    const { email, password } = validateLoginInput(credentials);
+
+    // Find user
+    const user = await User.findOne({ email }).select('+password');
+    if (!user) {
+      // Use generic message to prevent email enumeration
+      throw new AuthenticationError('Invalid email or password');
+    }
+
+    // Check if account is active
+    if (user.isActive === false) {
+      throw new AuthenticationError('Account has been deactivated');
+    }
+
+    // Verify password
+    const isPasswordValid = await comparePassword(password, user.password);
+    if (!isPasswordValid) {
+      throw new AuthenticationError('Invalid email or password');
+    }
+
+    // Update last login timestamp
+    user.lastLogin = new Date();
+    await user.save();
+
+    // Generate token
+    const token = generateToken({ userId: user._id, email: user.email });
+
+    return {
+      user: sanitizeUser(user),
+      token
+    };
   }
 
-  /**
-   * Validate password strength
-   * @param {string} password - Password to validate
-   * @returns {Object} Validation result
-   */
-  validatePassword(password) {
-    if (!password || password.length < 8) {
-      return {
-        isValid: false,
-        message: 'Password must be at least 8 characters long'
-      };
+  async getProfile(userId) {
+    if (!userId) {
+      throw new AuthenticationError('User ID is required');
     }
 
-    if (!/[A-Z]/.test(password)) {
-      return {
-        isValid: false,
-        message: 'Password must contain at least one uppercase letter'
-      };
+    const user = await User.findById(userId);
+    if (!user) {
+      throw new NotFoundError('User not found');
     }
 
-    if (!/[a-z]/.test(password)) {
-      return {
-        isValid: false,
-        message: 'Password must contain at least one lowercase letter'
-      };
-    }
-
-    if (!/[0-9]/.test(password)) {
-      return {
-        isValid: false,
-        message: 'Password must contain at least one number'
-      };
-    }
-
-    return { isValid: true };
+    return sanitizeUser(user);
   }
 
-  /**
-   * Remove sensitive data from user object
-   * @param {Object} user - User object
-   * @returns {Object} Sanitized user
-   */
-  sanitizeUser(user) {
-    const { password, ...sanitized } = user;
-    return sanitized;
+  async refreshToken(userId) {
+    if (!userId) {
+      throw new AuthenticationError('User ID is required');
+    }
+
+    const user = await User.findById(userId);
+    if (!user) {
+      throw new NotFoundError('User not found');
+    }
+
+    if (user.isActive === false) {
+      throw new AuthenticationError('Account has been deactivated');
+    }
+
+    const token = generateToken({ userId: user._id, email: user.email });
+
+    return { token };
   }
 }
 
