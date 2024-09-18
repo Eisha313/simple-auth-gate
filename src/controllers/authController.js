@@ -1,116 +1,95 @@
 const authService = require('../services/authService');
-const { validateRegistration } = require('../utils/validation');
-const { ValidationError, ConflictError } = require('../utils/errors');
+const { validateRegistration, validateLogin } = require('../utils/validation');
+const { ValidationError, AuthenticationError } = require('../utils/errors');
+const { asyncHandler } = require('../utils/asyncHandler');
+const { sendSuccess, sendCreated, sendError, HTTP_STATUS } = require('../utils/responseHelper');
 
 /**
- * Handle user registration
- * @param {Object} req - Express request object
- * @param {Object} res - Express response object
- * @param {Function} next - Express next middleware
+ * Register a new user
+ * POST /api/auth/register
  */
-async function register(req, res, next) {
-  try {
-    const { email, password, name } = req.body;
+const register = asyncHandler(async (req, res) => {
+  const { email, password, name } = req.body;
 
-    // Validate input
-    const validationErrors = validateRegistration({ email, password, name });
-    if (validationErrors.length > 0) {
-      throw new ValidationError('Invalid registration data', validationErrors);
-    }
-
-    // Register user
-    const result = await authService.registerUser({ email, password, name });
-
-    res.status(201).json({
-      success: true,
-      message: 'User registered successfully',
-      data: {
-        user: result.user,
-        token: result.token
-      }
-    });
-  } catch (error) {
-    next(error);
+  // Validate input
+  const validation = validateRegistration({ email, password, name });
+  if (!validation.isValid) {
+    return sendError(res, 'Validation failed', HTTP_STATUS.BAD_REQUEST, validation.errors);
   }
-}
+
+  // Register user
+  const result = await authService.registerUser({ email, password, name });
+
+  return sendCreated(res, {
+    user: result.user,
+    token: result.token
+  }, 'User registered successfully');
+});
 
 /**
- * Handle user login
- * @param {Object} req - Express request object
- * @param {Object} res - Express response object
- * @param {Function} next - Express next middleware
+ * Login user
+ * POST /api/auth/login
  */
-async function login(req, res, next) {
-  try {
-    const { email, password } = req.body;
+const login = asyncHandler(async (req, res) => {
+  const { email, password } = req.body;
 
-    if (!email || !password) {
-      throw new ValidationError('Email and password are required');
-    }
-
-    const result = await authService.loginUser({ email, password });
-
-    res.status(200).json({
-      success: true,
-      message: 'Login successful',
-      data: {
-        user: result.user,
-        token: result.token
-      }
-    });
-  } catch (error) {
-    next(error);
+  // Validate input
+  const validation = validateLogin({ email, password });
+  if (!validation.isValid) {
+    return sendError(res, 'Validation failed', HTTP_STATUS.BAD_REQUEST, validation.errors);
   }
-}
+
+  // Authenticate user
+  const result = await authService.loginUser({ email, password });
+
+  return sendSuccess(res, {
+    user: result.user,
+    token: result.token
+  }, 'Login successful');
+});
 
 /**
  * Get current user profile
- * @param {Object} req - Express request object
- * @param {Object} res - Express response object
- * @param {Function} next - Express next middleware
+ * GET /api/auth/me
  */
-async function getProfile(req, res, next) {
-  try {
-    const userId = req.user.id;
-    const user = await authService.getUserById(userId);
+const getProfile = asyncHandler(async (req, res) => {
+  const user = await authService.getUserById(req.user.id);
 
-    res.status(200).json({
-      success: true,
-      data: {
-        user
-      }
-    });
-  } catch (error) {
-    next(error);
-  }
-}
+  return sendSuccess(res, { user }, 'Profile retrieved successfully');
+});
 
 /**
- * Refresh authentication token
- * @param {Object} req - Express request object
- * @param {Object} res - Express response object
- * @param {Function} next - Express next middleware
+ * Refresh JWT token
+ * POST /api/auth/refresh
  */
-async function refreshToken(req, res, next) {
-  try {
-    const userId = req.user.id;
-    const token = await authService.refreshUserToken(userId);
+const refreshToken = asyncHandler(async (req, res) => {
+  const { refreshToken: token } = req.body;
 
-    res.status(200).json({
-      success: true,
-      message: 'Token refreshed successfully',
-      data: {
-        token
-      }
-    });
-  } catch (error) {
-    next(error);
+  if (!token) {
+    return sendError(res, 'Refresh token is required', HTTP_STATUS.BAD_REQUEST);
   }
-}
+
+  const result = await authService.refreshToken(token);
+
+  return sendSuccess(res, {
+    token: result.token
+  }, 'Token refreshed successfully');
+});
+
+/**
+ * Logout user (client-side token invalidation)
+ * POST /api/auth/logout
+ */
+const logout = asyncHandler(async (req, res) => {
+  // In a stateless JWT setup, logout is handled client-side
+  // This endpoint can be used for audit logging or token blacklisting
+  return sendSuccess(res, null, 'Logged out successfully');
+});
 
 module.exports = {
   register,
   login,
   getProfile,
-  refreshToken
+  refreshToken,
+  logout
 };
