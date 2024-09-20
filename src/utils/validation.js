@@ -1,61 +1,70 @@
-/**
- * Input validation utilities
- */
+const validator = require('validator');
 
-/**
- * Validate email format
- * @param {string} email - Email to validate
- * @returns {boolean} - True if valid
- */
-function isValidEmail(email) {
+const EMAIL_MIN_LENGTH = 5;
+const EMAIL_MAX_LENGTH = 255;
+const PASSWORD_MIN_LENGTH = 8;
+const PASSWORD_MAX_LENGTH = 128;
+const NAME_MAX_LENGTH = 100;
+
+function validateEmail(email) {
+  const errors = [];
+  
   if (!email || typeof email !== 'string') {
-    return false;
+    errors.push('Email is required');
+    return { isValid: false, errors };
   }
   
-  // RFC 5322 compliant email regex (simplified)
-  const emailRegex = /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$/;
+  const trimmedEmail = email.trim().toLowerCase();
   
-  return emailRegex.test(email.trim()) && email.length <= 254;
+  if (trimmedEmail.length < EMAIL_MIN_LENGTH) {
+    errors.push(`Email must be at least ${EMAIL_MIN_LENGTH} characters`);
+  }
+  
+  if (trimmedEmail.length > EMAIL_MAX_LENGTH) {
+    errors.push(`Email must not exceed ${EMAIL_MAX_LENGTH} characters`);
+  }
+  
+  if (!validator.isEmail(trimmedEmail)) {
+    errors.push('Please provide a valid email address');
+  }
+  
+  return {
+    isValid: errors.length === 0,
+    errors,
+    sanitized: trimmedEmail
+  };
 }
 
-/**
- * Validate password strength
- * @param {string} password - Password to validate
- * @returns {{ isValid: boolean, errors: string[] }} - Validation result
- */
 function validatePassword(password) {
   const errors = [];
   
   if (!password || typeof password !== 'string') {
-    return { isValid: false, errors: ['Password is required'] };
+    errors.push('Password is required');
+    return { isValid: false, errors };
   }
   
-  if (password.length < 8) {
-    errors.push('Password must be at least 8 characters long');
+  if (password.length < PASSWORD_MIN_LENGTH) {
+    errors.push(`Password must be at least ${PASSWORD_MIN_LENGTH} characters`);
   }
   
-  if (password.length > 128) {
-    errors.push('Password must not exceed 128 characters');
+  if (password.length > PASSWORD_MAX_LENGTH) {
+    errors.push(`Password must not exceed ${PASSWORD_MAX_LENGTH} characters`);
   }
   
-  // Check for at least one uppercase letter
-  if (!/[A-Z]/.test(password)) {
-    errors.push('Password must contain at least one uppercase letter');
-  }
-  
-  // Check for at least one lowercase letter
   if (!/[a-z]/.test(password)) {
     errors.push('Password must contain at least one lowercase letter');
   }
   
-  // Check for at least one digit
-  if (!/[0-9]/.test(password)) {
+  if (!/[A-Z]/.test(password)) {
+    errors.push('Password must contain at least one uppercase letter');
+  }
+  
+  if (!/\d/.test(password)) {
     errors.push('Password must contain at least one number');
   }
   
-  // Check for at least one special character
-  if (!/[!@#$%^&*()_+\-=\[\]{};':"\\|,.<>\/?]/.test(password)) {
-    errors.push('Password must contain at least one special character (!@#$%^&*()_+-=[]{};\':"|,.<>/?)');
+  if (!/[!@#$%^&*(),.?":{}|<>]/.test(password)) {
+    errors.push('Password must contain at least one special character');
   }
   
   return {
@@ -64,88 +73,116 @@ function validatePassword(password) {
   };
 }
 
-/**
- * Validate registration input
- * @param {object} data - Registration data
- * @returns {{ isValid: boolean, errors: object }} - Validation result
- */
-function validateRegistration(data) {
-  const errors = {};
+function validateName(name, fieldName = 'Name') {
+  const errors = [];
   
-  // Validate email
-  if (!data.email) {
-    errors.email = 'Email is required';
-  } else if (!isValidEmail(data.email)) {
-    errors.email = 'Please provide a valid email address';
+  if (!name || typeof name !== 'string') {
+    return { isValid: true, sanitized: null };
   }
   
-  // Validate password
-  const passwordValidation = validatePassword(data.password);
-  if (!passwordValidation.isValid) {
-    errors.password = passwordValidation.errors;
+  const trimmedName = name.trim();
+  
+  if (trimmedName.length === 0) {
+    return { isValid: true, sanitized: null };
   }
   
-  // Validate name if provided
+  if (trimmedName.length > NAME_MAX_LENGTH) {
+    errors.push(`${fieldName} must not exceed ${NAME_MAX_LENGTH} characters`);
+  }
+  
+  // Check for potentially harmful characters
+  if (/<[^>]*>/.test(trimmedName)) {
+    errors.push(`${fieldName} contains invalid characters`);
+  }
+  
+  return {
+    isValid: errors.length === 0,
+    errors,
+    sanitized: validator.escape(trimmedName)
+  };
+}
+
+function validateRegistrationInput(data) {
+  const errors = [];
+  const sanitized = {};
+  
+  if (!data || typeof data !== 'object') {
+    return {
+      isValid: false,
+      errors: ['Invalid request body'],
+      sanitized: null
+    };
+  }
+  
+  const emailResult = validateEmail(data.email);
+  if (!emailResult.isValid) {
+    errors.push(...emailResult.errors);
+  } else {
+    sanitized.email = emailResult.sanitized;
+  }
+  
+  const passwordResult = validatePassword(data.password);
+  if (!passwordResult.isValid) {
+    errors.push(...passwordResult.errors);
+  }
+  
   if (data.name !== undefined) {
-    if (typeof data.name !== 'string') {
-      errors.name = 'Name must be a string';
-    } else if (data.name.trim().length < 2) {
-      errors.name = 'Name must be at least 2 characters long';
-    } else if (data.name.length > 100) {
-      errors.name = 'Name must not exceed 100 characters';
+    const nameResult = validateName(data.name, 'Name');
+    if (!nameResult.isValid) {
+      errors.push(...nameResult.errors);
+    } else {
+      sanitized.name = nameResult.sanitized;
     }
   }
   
   return {
-    isValid: Object.keys(errors).length === 0,
-    errors
+    isValid: errors.length === 0,
+    errors,
+    sanitized: errors.length === 0 ? sanitized : null
   };
 }
 
-/**
- * Validate login input
- * @param {object} data - Login data
- * @returns {{ isValid: boolean, errors: object }} - Validation result
- */
-function validateLogin(data) {
-  const errors = {};
+function validateLoginInput(data) {
+  const errors = [];
+  const sanitized = {};
   
-  if (!data.email) {
-    errors.email = 'Email is required';
-  } else if (!isValidEmail(data.email)) {
-    errors.email = 'Please provide a valid email address';
+  if (!data || typeof data !== 'object') {
+    return {
+      isValid: false,
+      errors: ['Invalid request body'],
+      sanitized: null
+    };
   }
   
-  if (!data.password) {
-    errors.password = 'Password is required';
+  const emailResult = validateEmail(data.email);
+  if (!emailResult.isValid) {
+    errors.push(...emailResult.errors);
+  } else {
+    sanitized.email = emailResult.sanitized;
+  }
+  
+  if (!data.password || typeof data.password !== 'string') {
+    errors.push('Password is required');
+  } else if (data.password.length === 0) {
+    errors.push('Password cannot be empty');
   }
   
   return {
-    isValid: Object.keys(errors).length === 0,
-    errors
+    isValid: errors.length === 0,
+    errors,
+    sanitized: errors.length === 0 ? sanitized : null
   };
 }
 
-/**
- * Sanitize string input
- * @param {string} input - Input to sanitize
- * @returns {string} - Sanitized string
- */
-function sanitizeString(input) {
-  if (typeof input !== 'string') {
-    return '';
-  }
-  
-  return input
-    .trim()
-    .replace(/[<>]/g, '') // Remove potential HTML brackets
-    .substring(0, 1000); // Limit length
-}
-
 module.exports = {
-  isValidEmail,
+  validateEmail,
   validatePassword,
-  validateRegistration,
-  validateLogin,
-  sanitizeString
+  validateName,
+  validateRegistrationInput,
+  validateLoginInput,
+  EMAIL_MIN_LENGTH,
+  EMAIL_MAX_LENGTH,
+  PASSWORD_MIN_LENGTH,
+  PASSWORD_MAX_LENGTH,
+  NAME_MAX_LENGTH
 };

@@ -1,95 +1,91 @@
-const authService = require('../services/authService');
-const { validateRegistration, validateLogin } = require('../utils/validation');
+const { authService } = require('../services');
+const { validateRegistrationInput, validateLoginInput } = require('../utils/validation');
 const { ValidationError, AuthenticationError } = require('../utils/errors');
+const { sendSuccess, sendError } = require('../utils/responseHelper');
 const { asyncHandler } = require('../utils/asyncHandler');
-const { sendSuccess, sendCreated, sendError, HTTP_STATUS } = require('../utils/responseHelper');
 
-/**
- * Register a new user
- * POST /api/auth/register
- */
 const register = asyncHandler(async (req, res) => {
-  const { email, password, name } = req.body;
-
-  // Validate input
-  const validation = validateRegistration({ email, password, name });
+  const validation = validateRegistrationInput(req.body);
+  
   if (!validation.isValid) {
-    return sendError(res, 'Validation failed', HTTP_STATUS.BAD_REQUEST, validation.errors);
+    throw new ValidationError(validation.errors.join(', '));
   }
-
-  // Register user
-  const result = await authService.registerUser({ email, password, name });
-
-  return sendCreated(res, {
+  
+  const { email } = validation.sanitized;
+  const { password, name } = req.body;
+  
+  const result = await authService.register({
+    email,
+    password,
+    name: validation.sanitized.name || name
+  });
+  
+  return sendSuccess(res, {
+    message: 'Registration successful',
     user: result.user,
     token: result.token
-  }, 'User registered successfully');
+  }, 201);
 });
 
-/**
- * Login user
- * POST /api/auth/login
- */
 const login = asyncHandler(async (req, res) => {
-  const { email, password } = req.body;
-
-  // Validate input
-  const validation = validateLogin({ email, password });
+  const validation = validateLoginInput(req.body);
+  
   if (!validation.isValid) {
-    return sendError(res, 'Validation failed', HTTP_STATUS.BAD_REQUEST, validation.errors);
+    throw new ValidationError(validation.errors.join(', '));
   }
-
-  // Authenticate user
-  const result = await authService.loginUser({ email, password });
-
+  
+  const { email } = validation.sanitized;
+  const { password } = req.body;
+  
+  const result = await authService.login(email, password);
+  
+  if (!result) {
+    throw new AuthenticationError('Invalid email or password');
+  }
+  
   return sendSuccess(res, {
+    message: 'Login successful',
     user: result.user,
     token: result.token
-  }, 'Login successful');
+  });
 });
 
-/**
- * Get current user profile
- * GET /api/auth/me
- */
 const getProfile = asyncHandler(async (req, res) => {
-  const user = await authService.getUserById(req.user.id);
-
-  return sendSuccess(res, { user }, 'Profile retrieved successfully');
-});
-
-/**
- * Refresh JWT token
- * POST /api/auth/refresh
- */
-const refreshToken = asyncHandler(async (req, res) => {
-  const { refreshToken: token } = req.body;
-
-  if (!token) {
-    return sendError(res, 'Refresh token is required', HTTP_STATUS.BAD_REQUEST);
+  if (!req.user || !req.user.id) {
+    throw new AuthenticationError('User not authenticated');
   }
-
-  const result = await authService.refreshToken(token);
-
+  
+  const user = await authService.getProfile(req.user.id);
+  
+  if (!user) {
+    throw new AuthenticationError('User not found');
+  }
+  
   return sendSuccess(res, {
-    token: result.token
-  }, 'Token refreshed successfully');
+    user
+  });
 });
 
-/**
- * Logout user (client-side token invalidation)
- * POST /api/auth/logout
- */
-const logout = asyncHandler(async (req, res) => {
-  // In a stateless JWT setup, logout is handled client-side
-  // This endpoint can be used for audit logging or token blacklisting
-  return sendSuccess(res, null, 'Logged out successfully');
+const refreshToken = asyncHandler(async (req, res) => {
+  if (!req.user || !req.user.id) {
+    throw new AuthenticationError('User not authenticated');
+  }
+  
+  const result = await authService.refreshToken(req.user.id);
+  
+  if (!result) {
+    throw new AuthenticationError('Unable to refresh token');
+  }
+  
+  return sendSuccess(res, {
+    message: 'Token refreshed successfully',
+    token: result.token
+  });
 });
 
 module.exports = {
   register,
   login,
   getProfile,
-  refreshToken,
-  logout
+  refreshToken
 };
