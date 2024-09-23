@@ -1,18 +1,18 @@
 class AppError extends Error {
-  constructor(message, statusCode = 500, code = 'INTERNAL_ERROR') {
+  constructor(message, statusCode, code = null) {
     super(message);
     this.statusCode = statusCode;
-    this.code = code;
+    this.code = code || this.constructor.name;
     this.isOperational = true;
-
     Error.captureStackTrace(this, this.constructor);
   }
 
   toJSON() {
     return {
+      success: false,
       error: {
-        message: this.message,
         code: this.code,
+        message: this.message,
         ...(process.env.NODE_ENV === 'development' && { stack: this.stack })
       }
     };
@@ -20,15 +20,15 @@ class AppError extends Error {
 }
 
 class ValidationError extends AppError {
-  constructor(message, field = null) {
+  constructor(message, fields = null) {
     super(message, 400, 'VALIDATION_ERROR');
-    this.field = field;
+    this.fields = fields;
   }
 
   toJSON() {
     const json = super.toJSON();
-    if (this.field) {
-      json.error.field = this.field;
+    if (this.fields) {
+      json.error.fields = this.fields;
     }
     return json;
   }
@@ -47,87 +47,41 @@ class AuthorizationError extends AppError {
 }
 
 class NotFoundError extends AppError {
-  constructor(message = 'Resource not found') {
-    super(message, 404, 'NOT_FOUND');
+  constructor(resource = 'Resource') {
+    super(`${resource} not found`, 404, 'NOT_FOUND');
+    this.resource = resource;
   }
 }
 
 class ConflictError extends AppError {
   constructor(message = 'Resource already exists') {
-    super(message, 409, 'CONFLICT');
+    super(message, 409, 'CONFLICT_ERROR');
   }
 }
 
 class RateLimitError extends AppError {
-  constructor(message = 'Too many requests') {
-    super(message, 429, 'RATE_LIMIT_EXCEEDED');
+  constructor(retryAfter = 60) {
+    super('Too many requests, please try again later', 429, 'RATE_LIMIT_ERROR');
+    this.retryAfter = retryAfter;
   }
 }
 
-function handleError(err, req, res, next) {
-  // Log error for debugging
-  console.error('Error:', {
-    message: err.message,
-    code: err.code,
-    stack: process.env.NODE_ENV === 'development' ? err.stack : undefined
-  });
-
-  // Handle known operational errors
-  if (err.isOperational) {
-    return res.status(err.statusCode).json(err.toJSON());
+class InternalError extends AppError {
+  constructor(message = 'Internal server error') {
+    super(message, 500, 'INTERNAL_ERROR');
+    this.isOperational = false;
   }
+}
 
-  // Handle mongoose validation errors
-  if (err.name === 'ValidationError') {
-    const messages = Object.values(err.errors).map(e => e.message);
-    return res.status(400).json({
-      error: {
-        message: messages.join(', '),
-        code: 'VALIDATION_ERROR'
-      }
-    });
+function createError(statusCode, message, code = null) {
+  return new AppError(message, statusCode, code);
+}
+
+function isOperationalError(error) {
+  if (error instanceof AppError) {
+    return error.isOperational;
   }
-
-  // Handle mongoose duplicate key errors
-  if (err.code === 11000) {
-    const field = Object.keys(err.keyPattern)[0];
-    return res.status(409).json({
-      error: {
-        message: `${field} already exists`,
-        code: 'DUPLICATE_KEY',
-        field
-      }
-    });
-  }
-
-  // Handle JWT errors
-  if (err.name === 'JsonWebTokenError') {
-    return res.status(401).json({
-      error: {
-        message: 'Invalid token',
-        code: 'INVALID_TOKEN'
-      }
-    });
-  }
-
-  if (err.name === 'TokenExpiredError') {
-    return res.status(401).json({
-      error: {
-        message: 'Token has expired',
-        code: 'TOKEN_EXPIRED'
-      }
-    });
-  }
-
-  // Unknown errors - don't leak details in production
-  return res.status(500).json({
-    error: {
-      message: process.env.NODE_ENV === 'production' 
-        ? 'An unexpected error occurred' 
-        : err.message,
-      code: 'INTERNAL_ERROR'
-    }
-  });
+  return false;
 }
 
 module.exports = {
@@ -138,5 +92,7 @@ module.exports = {
   NotFoundError,
   ConflictError,
   RateLimitError,
-  handleError
+  InternalError,
+  createError,
+  isOperationalError
 };
