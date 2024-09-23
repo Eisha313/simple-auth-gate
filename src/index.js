@@ -1,38 +1,75 @@
-require('dotenv').config();
 const express = require('express');
-const authRoutes = require('./routes/auth');
-const { authenticateToken } = require('./middleware/auth');
+const cors = require('cors');
+const helmet = require('helmet');
+
+const env = require('./config/env');
+const { connectDB } = require('./config/database');
+const routes = require('./routes');
+const { apiLimiter, requestLogger } = require('./middleware');
+const { sendError } = require('./utils/responseHelper');
 
 const app = express();
-const PORT = process.env.PORT || 3000;
 
-// Middleware
-app.use(express.json());
+// Security middleware
+app.use(helmet());
+app.use(cors({
+  origin: env.corsOrigins,
+  credentials: true
+}));
 
-// Routes
-app.use('/api/auth', authRoutes);
+// Request logging
+app.use(requestLogger);
 
-// Protected route example
-app.get('/api/protected', authenticateToken, (req, res) => {
-	res.json({
-		message: 'Access granted to protected resource',
-		user: req.user
-	});
-});
+// Body parsing
+app.use(express.json({ limit: '10kb' }));
+app.use(express.urlencoded({ extended: true, limit: '10kb' }));
+
+// Rate limiting
+app.use('/api/', apiLimiter);
 
 // Health check
-app.get('/api/health', (req, res) => {
-	res.json({ status: 'ok', timestamp: new Date().toISOString() });
+app.get('/health', (req, res) => {
+  res.json({ 
+    status: 'ok', 
+    timestamp: new Date().toISOString(),
+    environment: env.nodeEnv
+  });
 });
 
-// Error handling middleware
+// API routes
+app.use('/api', routes);
+
+// 404 handler
+app.use((req, res) => {
+  sendError(res, 'Route not found', 404, 'NOT_FOUND');
+});
+
+// Global error handler
 app.use((err, req, res, next) => {
-	console.error(err.stack);
-	res.status(500).json({ error: 'Internal server error' });
+  console.error('Unhandled error:', err);
+  
+  const statusCode = err.statusCode || 500;
+  const message = env.isDevelopment ? err.message : 'Internal server error';
+  const code = err.code || 'INTERNAL_ERROR';
+  
+  sendError(res, message, statusCode, code, env.isDevelopment ? err.stack : undefined);
 });
 
-app.listen(PORT, () => {
-	console.log(`Server running on http://localhost:${PORT}`);
-});
+// Start server
+const startServer = async () => {
+  try {
+    // Connect to database
+    await connectDB();
+    
+    app.listen(env.port, () => {
+      console.log(`Server running on port ${env.port} in ${env.nodeEnv} mode`);
+    });
+  } catch (error) {
+    console.error('Failed to start server:', error);
+    process.exit(1);
+  }
+};
+
+startServer();
 
 module.exports = app;

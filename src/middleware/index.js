@@ -1,11 +1,24 @@
-const { authenticateToken, optionalAuth } = require('./auth');
-const { apiLimiter, authLimiter, passwordResetLimiter, signupLimiter } = require('./rateLimit');
+const { authenticate, optionalAuth, requireRole, createRoleMiddleware } = require('./auth');
+const { authLimiter, apiLimiter, createRateLimiter, strictLimiter } = require('./rateLimit');
+const { createLogger, requestLogger, logAuthEvent, logSecurityEvent, formats } = require('./logger');
 
 module.exports = {
-  authenticateToken,
+  // Auth middleware
+  authenticate,
   optionalAuth,
-  apiLimiter,
+  requireRole,
+  createRoleMiddleware,
+  
+  // Rate limiting
   authLimiter,
-  passwordResetLimiter,
-  signupLimiter
+  apiLimiter,
+  createRateLimiter,
+  strictLimiter,
+  
+  // Logging
+  createLogger,
+  requestLogger,
+  logAuthEvent,
+  logSecurityEvent,
+  logFormats: formats
 };
