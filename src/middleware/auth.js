@@ -1,63 +1,96 @@
-const jwt = require('jsonwebtoken');
+/**
+ * @fileoverview Authentication middleware for protecting routes
+ * @module middleware/auth
+ */
+
+const { verifyToken } = require('../config/jwt');
+const { UnauthorizedError } = require('../utils/errors');
 
 /**
- * Middleware to authenticate JWT tokens
- * Extracts token from Authorization header and verifies it
- * Adds decoded user data to req.user on success
+ * Extracts the Bearer token from the Authorization header
+ * @param {string} authHeader - The Authorization header value
+ * @returns {string|null} The extracted token or null if not found
  */
-function authenticateToken(req, res, next) {
-	const authHeader = req.headers['authorization'];
-	const token = authHeader && authHeader.split(' ')[1]; // Bearer TOKEN
+const extractBearerToken = (authHeader) => {
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    return null;
+  }
+  return authHeader.substring(7);
+};
 
-	if (!token) {
-		return res.status(401).json({ error: 'Access token required' });
-	}
+/**
+ * Middleware to authenticate requests using JWT tokens
+ * Extracts the token from the Authorization header and verifies it
+ * Attaches the decoded user information to req.user on success
+ * 
+ * @param {import('express').Request} req - Express request object
+ * @param {import('express').Response} res - Express response object
+ * @param {import('express').NextFunction} next - Express next function
+ * @throws {UnauthorizedError} When token is missing or invalid
+ * 
+ * @example
+ * // Use in route definition
+ * router.get('/profile', authenticate, (req, res) => {
+ *   res.json({ user: req.user });
+ * });
+ */
+const authenticate = async (req, res, next) => {
+  try {
+    const authHeader = req.headers.authorization;
+    const token = extractBearerToken(authHeader);
 
-	try {
-		const decoded = jwt.verify(
-			token,
-			process.env.JWT_SECRET || 'default-secret-change-me'
-		);
-		req.user = decoded;
-		next();
-	} catch (error) {
-		if (error.name === 'TokenExpiredError') {
-			return res.status(401).json({ error: 'Token expired' });
-		}
-		if (error.name === 'JsonWebTokenError') {
-			return res.status(403).json({ error: 'Invalid token' });
-		}
-		return res.status(403).json({ error: 'Token verification failed' });
-	}
-}
+    if (!token) {
+      throw new UnauthorizedError('Access token is required');
+    }
+
+    const decoded = verifyToken(token);
+    
+    if (!decoded) {
+      throw new UnauthorizedError('Invalid or expired token');
+    }
+
+    // Attach user info to request object
+    req.user = decoded;
+    next();
+  } catch (error) {
+    if (error instanceof UnauthorizedError) {
+      next(error);
+    } else {
+      next(new UnauthorizedError('Authentication failed'));
+    }
+  }
+};
 
 /**
  * Optional authentication middleware
- * Attaches user to request if valid token present, but doesn't block access
+ * Attempts to authenticate but allows request to proceed even if no token provided
+ * Useful for routes that have different behavior for authenticated vs anonymous users
+ * 
+ * @param {import('express').Request} req - Express request object
+ * @param {import('express').Response} res - Express response object
+ * @param {import('express').NextFunction} next - Express next function
  */
-function optionalAuth(req, res, next) {
-	const authHeader = req.headers['authorization'];
-	const token = authHeader && authHeader.split(' ')[1];
+const optionalAuth = async (req, res, next) => {
+  try {
+    const authHeader = req.headers.authorization;
+    const token = extractBearerToken(authHeader);
 
-	if (!token) {
-		return next();
-	}
-
-	try {
-		const decoded = jwt.verify(
-			token,
-			process.env.JWT_SECRET || 'default-secret-change-me'
-		);
-		req.user = decoded;
-	} catch (error) {
-		// Token invalid, but we don't block access
-		req.user = null;
-	}
-
-	next();
-}
+    if (token) {
+      const decoded = verifyToken(token);
+      if (decoded) {
+        req.user = decoded;
+      }
+    }
+    
+    next();
+  } catch (error) {
+    // Continue without authentication
+    next();
+  }
+};
 
 module.exports = {
-	authenticateToken,
-	optionalAuth
+  authenticate,
+  optionalAuth,
+  extractBearerToken
 };
