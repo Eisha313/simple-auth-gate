@@ -1,96 +1,131 @@
-/**
- * @fileoverview Authentication middleware for protecting routes
- * @module middleware/auth
- */
-
-const { verifyToken } = require('../config/jwt');
-const { UnauthorizedError } = require('../utils/errors');
+const { verifyToken, isTokenExpiringSoon } = require('../config/jwt');
+const { AppError } = require('../utils/errors');
+const { sendError } = require('../utils/responseHelper');
 
 /**
- * Extracts the Bearer token from the Authorization header
- * @param {string} authHeader - The Authorization header value
- * @returns {string|null} The extracted token or null if not found
+ * Authentication middleware
+ * Verifies JWT token from Authorization header
  */
-const extractBearerToken = (authHeader) => {
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    return null;
-  }
-  return authHeader.substring(7);
-};
-
-/**
- * Middleware to authenticate requests using JWT tokens
- * Extracts the token from the Authorization header and verifies it
- * Attaches the decoded user information to req.user on success
- * 
- * @param {import('express').Request} req - Express request object
- * @param {import('express').Response} res - Express response object
- * @param {import('express').NextFunction} next - Express next function
- * @throws {UnauthorizedError} When token is missing or invalid
- * 
- * @example
- * // Use in route definition
- * router.get('/profile', authenticate, (req, res) => {
- *   res.json({ user: req.user });
- * });
- */
-const authenticate = async (req, res, next) => {
+function authenticate(req, res, next) {
   try {
     const authHeader = req.headers.authorization;
-    const token = extractBearerToken(authHeader);
 
-    if (!token) {
-      throw new UnauthorizedError('Access token is required');
+    if (!authHeader) {
+      throw new AppError('No authorization header provided', 401, 'MISSING_AUTH_HEADER');
     }
 
-    const decoded = verifyToken(token);
-    
-    if (!decoded) {
-      throw new UnauthorizedError('Invalid or expired token');
+    // Support both "Bearer <token>" and just "<token>" formats
+    let token;
+    if (authHeader.startsWith('Bearer ')) {
+      token = authHeader.slice(7);
+    } else if (authHeader.startsWith('bearer ')) {
+      // Handle case-insensitive Bearer prefix
+      token = authHeader.slice(7);
+    } else {
+      token = authHeader;
     }
 
-    // Attach user info to request object
-    req.user = decoded;
+    if (!token || token.trim() === '') {
+      throw new AppError('No token provided', 401, 'MISSING_TOKEN');
+    }
+
+    // Verify the token
+    const decoded = verifyToken(token.trim());
+
+    // Attach user info to request
+    req.user = {
+      userId: decoded.userId,
+      email: decoded.email,
+      iat: decoded.iat,
+      exp: decoded.exp
+    };
+
+    // Attach token info for potential refresh
+    req.tokenExpiringSoon = isTokenExpiringSoon(token.trim(), 30);
+
     next();
   } catch (error) {
-    if (error instanceof UnauthorizedError) {
-      next(error);
-    } else {
-      next(new UnauthorizedError('Authentication failed'));
+    // Handle specific JWT errors
+    if (error.message === 'Token has expired') {
+      return sendError(res, 401, 'Token has expired', 'TOKEN_EXPIRED');
     }
+    if (error.message === 'Invalid token') {
+      return sendError(res, 401, 'Invalid token', 'INVALID_TOKEN');
+    }
+    if (error.message === 'Token not yet valid') {
+      return sendError(res, 401, 'Token not yet valid', 'TOKEN_NOT_VALID_YET');
+    }
+    if (error instanceof AppError) {
+      return sendError(res, error.statusCode, error.message, error.code);
+    }
+    
+    // Generic authentication error
+    return sendError(res, 401, 'Authentication failed', 'AUTH_FAILED');
   }
-};
+}
 
 /**
  * Optional authentication middleware
- * Attempts to authenticate but allows request to proceed even if no token provided
- * Useful for routes that have different behavior for authenticated vs anonymous users
- * 
- * @param {import('express').Request} req - Express request object
- * @param {import('express').Response} res - Express response object
- * @param {import('express').NextFunction} next - Express next function
+ * Attaches user info if token is present and valid, but doesn't require it
  */
-const optionalAuth = async (req, res, next) => {
+function optionalAuth(req, res, next) {
   try {
     const authHeader = req.headers.authorization;
-    const token = extractBearerToken(authHeader);
 
-    if (token) {
-      const decoded = verifyToken(token);
-      if (decoded) {
-        req.user = decoded;
-      }
+    if (!authHeader) {
+      req.user = null;
+      return next();
     }
-    
-    next();
+
+    let token;
+    if (authHeader.toLowerCase().startsWith('bearer ')) {
+      token = authHeader.slice(7);
+    } else {
+      token = authHeader;
+    }
+
+    if (!token || token.trim() === '') {
+      req.user = null;
+      return next();
+    }
+
+    const decoded = verifyToken(token.trim());
+    req.user = {
+      userId: decoded.userId,
+      email: decoded.email,
+      iat: decoded.iat,
+      exp: decoded.exp
+    };
+    req.tokenExpiringSoon = isTokenExpiringSoon(token.trim(), 30);
   } catch (error) {
-    // Continue without authentication
-    next();
+    // For optional auth, just set user to null on any error
+    req.user = null;
   }
-};
+
+  next();
+}
+
+/**
+ * Require specific user ID
+ * Must be used after authenticate middleware
+ */
+function requireUser(paramName = 'userId') {
+  return (req, res, next) => {
+    if (!req.user) {
+      return sendError(res, 401, 'Authentication required', 'AUTH_REQUIRED');
+    }
+
+    const requestedUserId = req.params[paramName];
+    if (requestedUserId && requestedUserId !== req.user.userId) {
+      return sendError(res, 403, 'Access denied', 'FORBIDDEN');
+    }
+
+    next();
+  };
+}
 
 module.exports = {
   authenticate,
   optionalAuth,
-  extractBearerToken
+  requireUser
 };

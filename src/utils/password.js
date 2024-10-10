@@ -1,102 +1,134 @@
-/**
- * @fileoverview Password hashing and verification utilities
- * @module utils/password
- */
-
 const bcrypt = require('bcryptjs');
-const { security } = require('../config/security');
+const { env } = require('../config/env');
+
+const SALT_ROUNDS = parseInt(env.BCRYPT_SALT_ROUNDS, 10) || 12;
+const MIN_PASSWORD_LENGTH = 8;
+const MAX_PASSWORD_LENGTH = 128;
 
 /**
- * Default number of salt rounds for bcrypt hashing
- * @constant {number}
+ * Hash a password using bcrypt
+ * @param {string} password - Plain text password
+ * @returns {Promise<string>} Hashed password
  */
-const DEFAULT_SALT_ROUNDS = 12;
-
-/**
- * Hashes a plain text password using bcrypt
- * 
- * @async
- * @param {string} password - The plain text password to hash
- * @returns {Promise<string>} The hashed password
- * @throws {Error} If password is empty or hashing fails
- * 
- * @example
- * const hashedPassword = await hashPassword('mySecurePassword123');
- */
-const hashPassword = async (password) => {
+async function hashPassword(password) {
   if (!password || typeof password !== 'string') {
     throw new Error('Password must be a non-empty string');
   }
 
-  const saltRounds = security?.bcryptRounds || DEFAULT_SALT_ROUNDS;
-  const salt = await bcrypt.genSalt(saltRounds);
-  
+  if (password.length < MIN_PASSWORD_LENGTH) {
+    throw new Error(`Password must be at least ${MIN_PASSWORD_LENGTH} characters long`);
+  }
+
+  if (password.length > MAX_PASSWORD_LENGTH) {
+    throw new Error(`Password must not exceed ${MAX_PASSWORD_LENGTH} characters`);
+  }
+
+  const salt = await bcrypt.genSalt(SALT_ROUNDS);
   return bcrypt.hash(password, salt);
-};
+}
 
 /**
- * Compares a plain text password with a hashed password
- * 
- * @async
- * @param {string} password - The plain text password to verify
- * @param {string} hashedPassword - The hashed password to compare against
- * @returns {Promise<boolean>} True if passwords match, false otherwise
- * 
- * @example
- * const isValid = await comparePassword('myPassword', storedHash);
- * if (isValid) {
- *   console.log('Password is correct');
- * }
+ * Compare a plain text password with a hashed password
+ * @param {string} password - Plain text password
+ * @param {string} hashedPassword - Hashed password to compare against
+ * @returns {Promise<boolean>} True if passwords match
  */
-const comparePassword = async (password, hashedPassword) => {
-  if (!password || !hashedPassword) {
+async function comparePassword(password, hashedPassword) {
+  // Validate inputs to prevent timing attacks and crashes
+  if (!password || typeof password !== 'string') {
     return false;
   }
 
-  return bcrypt.compare(password, hashedPassword);
-};
-
-/**
- * Checks if a password meets the minimum strength requirements
- * 
- * @param {string} password - The password to check
- * @returns {Object} Result object with isValid boolean and array of issues
- * @returns {boolean} returns.isValid - Whether password meets requirements
- * @returns {string[]} returns.issues - List of requirement violations
- * 
- * @example
- * const result = checkPasswordStrength('weak');
- * // { isValid: false, issues: ['Password must be at least 8 characters'] }
- */
-const checkPasswordStrength = (password) => {
-  const issues = [];
-  const minLength = security?.passwordMinLength || 8;
-
-  if (!password || password.length < minLength) {
-    issues.push(`Password must be at least ${minLength} characters`);
+  if (!hashedPassword || typeof hashedPassword !== 'string') {
+    return false;
   }
 
-  if (!/[A-Z]/.test(password)) {
-    issues.push('Password must contain at least one uppercase letter');
+  // Check if hashedPassword looks like a bcrypt hash
+  if (!hashedPassword.startsWith('$2a$') && !hashedPassword.startsWith('$2b$') && !hashedPassword.startsWith('$2y$')) {
+    return false;
+  }
+
+  try {
+    return await bcrypt.compare(password, hashedPassword);
+  } catch (error) {
+    // Log error but don't expose details
+    console.error('Password comparison error:', error.message);
+    return false;
+  }
+}
+
+/**
+ * Validate password strength
+ * @param {string} password - Password to validate
+ * @returns {Object} Validation result with isValid and errors
+ */
+function validatePasswordStrength(password) {
+  const errors = [];
+
+  if (!password || typeof password !== 'string') {
+    return { isValid: false, errors: ['Password is required'] };
+  }
+
+  if (password.length < MIN_PASSWORD_LENGTH) {
+    errors.push(`Password must be at least ${MIN_PASSWORD_LENGTH} characters long`);
+  }
+
+  if (password.length > MAX_PASSWORD_LENGTH) {
+    errors.push(`Password must not exceed ${MAX_PASSWORD_LENGTH} characters`);
   }
 
   if (!/[a-z]/.test(password)) {
-    issues.push('Password must contain at least one lowercase letter');
+    errors.push('Password must contain at least one lowercase letter');
+  }
+
+  if (!/[A-Z]/.test(password)) {
+    errors.push('Password must contain at least one uppercase letter');
   }
 
   if (!/\d/.test(password)) {
-    issues.push('Password must contain at least one number');
+    errors.push('Password must contain at least one number');
+  }
+
+  if (!/[!@#$%^&*(),.?":{}|<>]/.test(password)) {
+    errors.push('Password must contain at least one special character');
   }
 
   return {
-    isValid: issues.length === 0,
-    issues
+    isValid: errors.length === 0,
+    errors,
+    strength: calculatePasswordStrength(password)
   };
-};
+}
+
+/**
+ * Calculate password strength score
+ * @param {string} password - Password to evaluate
+ * @returns {string} Strength rating: weak, medium, strong
+ */
+function calculatePasswordStrength(password) {
+  if (!password) return 'weak';
+
+  let score = 0;
+
+  if (password.length >= 8) score++;
+  if (password.length >= 12) score++;
+  if (password.length >= 16) score++;
+  if (/[a-z]/.test(password)) score++;
+  if (/[A-Z]/.test(password)) score++;
+  if (/\d/.test(password)) score++;
+  if (/[!@#$%^&*(),.?":{}|<>]/.test(password)) score++;
+  if (!/(.)(\1{2,})/.test(password)) score++; // No repeated characters
+
+  if (score <= 3) return 'weak';
+  if (score <= 5) return 'medium';
+  return 'strong';
+}
 
 module.exports = {
   hashPassword,
   comparePassword,
-  checkPasswordStrength,
-  DEFAULT_SALT_ROUNDS
+  validatePasswordStrength,
+  calculatePasswordStrength,
+  MIN_PASSWORD_LENGTH,
+  MAX_PASSWORD_LENGTH
 };
