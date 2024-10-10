@@ -6,139 +6,138 @@ const JWT_EXPIRES_IN = env.JWT_EXPIRES_IN || '24h';
 const JWT_REFRESH_EXPIRES_IN = env.JWT_REFRESH_EXPIRES_IN || '7d';
 
 /**
- * Generate a JWT token for a user
- * @param {Object} payload - User data to encode
+ * Generate JWT access token
+ * @param {Object} payload - Token payload
  * @returns {string} JWT token
  */
-const generateToken = (payload) => {
+function generateToken(payload) {
   if (!payload || typeof payload !== 'object') {
     throw new Error('Invalid payload for token generation');
   }
-
-  if (!payload.id) {
-    throw new Error('User ID is required for token generation');
-  }
-
-  return jwt.sign(
-    {
-      id: payload.id,
-      email: payload.email,
-      iat: Math.floor(Date.now() / 1000)
-    },
-    JWT_SECRET,
-    { expiresIn: JWT_EXPIRES_IN }
-  );
-};
+  
+  // Ensure payload doesn't contain sensitive data
+  const safePayload = {
+    userId: payload.userId,
+    email: payload.email,
+    role: payload.role || 'user'
+  };
+  
+  return jwt.sign(safePayload, JWT_SECRET, {
+    expiresIn: JWT_EXPIRES_IN,
+    issuer: 'simple-auth-gate',
+    audience: 'simple-auth-gate-users'
+  });
+}
 
 /**
- * Generate a refresh token for a user
- * @param {Object} payload - User data to encode
+ * Generate refresh token
+ * @param {Object} payload - Token payload
  * @returns {string} Refresh token
  */
-const generateRefreshToken = (payload) => {
+function generateRefreshToken(payload) {
   if (!payload || typeof payload !== 'object') {
     throw new Error('Invalid payload for refresh token generation');
   }
-
-  if (!payload.id) {
-    throw new Error('User ID is required for refresh token generation');
-  }
-
+  
   return jwt.sign(
-    {
-      id: payload.id,
-      type: 'refresh',
-      iat: Math.floor(Date.now() / 1000)
-    },
+    { userId: payload.userId, type: 'refresh' },
     JWT_SECRET,
-    { expiresIn: JWT_REFRESH_EXPIRES_IN }
+    {
+      expiresIn: JWT_REFRESH_EXPIRES_IN,
+      issuer: 'simple-auth-gate',
+      audience: 'simple-auth-gate-users'
+    }
   );
-};
+}
 
 /**
- * Verify a JWT token
+ * Verify JWT token
  * @param {string} token - JWT token to verify
  * @returns {Object} Decoded token payload
  */
-const verifyToken = (token) => {
+function verifyToken(token) {
   if (!token || typeof token !== 'string') {
     throw new Error('Token must be a non-empty string');
   }
-
-  // Remove Bearer prefix if present
-  const cleanToken = token.startsWith('Bearer ') ? token.slice(7) : token;
-
-  if (!cleanToken || cleanToken.trim() === '') {
-    throw new Error('Token cannot be empty');
-  }
-
+  
   try {
-    const decoded = jwt.verify(cleanToken, JWT_SECRET);
+    const decoded = jwt.verify(token, JWT_SECRET, {
+      issuer: 'simple-auth-gate',
+      audience: 'simple-auth-gate-users',
+      clockTolerance: 30 // Allow 30 seconds clock skew
+    });
     
-    // Additional validation for token structure
-    if (!decoded.id) {
-      throw new Error('Invalid token structure: missing user ID');
-    }
-
     return decoded;
   } catch (error) {
     if (error.name === 'TokenExpiredError') {
       const expiredError = new Error('Token has expired');
-      expiredError.name = 'TokenExpiredError';
+      expiredError.code = 'TOKEN_EXPIRED';
       expiredError.expiredAt = error.expiredAt;
       throw expiredError;
     }
     if (error.name === 'JsonWebTokenError') {
       const invalidError = new Error('Invalid token');
-      invalidError.name = 'JsonWebTokenError';
+      invalidError.code = 'TOKEN_INVALID';
       throw invalidError;
+    }
+    if (error.name === 'NotBeforeError') {
+      const notActiveError = new Error('Token not yet active');
+      notActiveError.code = 'TOKEN_NOT_ACTIVE';
+      throw notActiveError;
     }
     throw error;
   }
-};
+}
 
 /**
- * Decode a token without verification (for debugging)
- * @param {string} token - JWT token to decode
- * @returns {Object|null} Decoded token or null
+ * Decode token without verification (for debugging)
+ * @param {string} token - JWT token
+ * @returns {Object|null} Decoded payload or null
  */
-const decodeToken = (token) => {
+function decodeToken(token) {
   if (!token || typeof token !== 'string') {
     return null;
   }
-
-  const cleanToken = token.startsWith('Bearer ') ? token.slice(7) : token;
   
   try {
-    return jwt.decode(cleanToken);
-  } catch (error) {
+    return jwt.decode(token, { complete: true });
+  } catch {
     return null;
   }
-};
+}
 
 /**
- * Check if a token is expired without throwing
- * @param {string} token - JWT token to check
- * @returns {boolean} True if expired or invalid
+ * Check if token is close to expiration
+ * @param {string} token - JWT token
+ * @param {number} thresholdSeconds - Threshold in seconds (default: 5 minutes)
+ * @returns {boolean} True if token expires within threshold
  */
-const isTokenExpired = (token) => {
-  const decoded = decodeToken(token);
-  
-  if (!decoded || !decoded.exp) {
+function isTokenExpiringSoon(token, thresholdSeconds = 300) {
+  if (!token || typeof token !== 'string') {
     return true;
   }
-
-  // Add 1 second buffer to handle edge cases
-  const currentTime = Math.floor(Date.now() / 1000);
-  return decoded.exp <= currentTime;
-};
+  
+  try {
+    const decoded = jwt.decode(token);
+    if (!decoded || !decoded.exp) {
+      return true;
+    }
+    
+    const now = Math.floor(Date.now() / 1000);
+    const timeUntilExpiry = decoded.exp - now;
+    
+    return timeUntilExpiry <= thresholdSeconds;
+  } catch {
+    return true;
+  }
+}
 
 module.exports = {
   generateToken,
   generateRefreshToken,
   verifyToken,
   decodeToken,
-  isTokenExpired,
+  isTokenExpiringSoon,
   JWT_EXPIRES_IN,
   JWT_REFRESH_EXPIRES_IN
 };
