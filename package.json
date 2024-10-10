@@ -4,8 +4,8 @@
   "description": "A minimal full-stack authentication system with JWT-based login and signup functionality",
   "main": "src/index.js",
   "scripts": {
-    "start": "node src/index.js",
-    "dev": "nodemon src/index.js",
+    "start": "node init && node src/index.js",
+    "dev": "node init && nodemon src/index.js",
     "lint": "eslint src/",
     "lint:fix": "eslint src/ --fix"
   },
