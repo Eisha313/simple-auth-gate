@@ -1,131 +1,139 @@
-const { verifyToken, isTokenExpiringSoon } = require('../config/jwt');
-const { AppError } = require('../utils/errors');
-const { sendError } = require('../utils/responseHelper');
+const { verifyToken, isTokenExpired, decodeToken } = require('../config/jwt');
+const { errorResponse } = require('../utils/responseHelper');
+const User = require('../models/User');
 
 /**
  * Authentication middleware
- * Verifies JWT token from Authorization header
+ * Verifies JWT token and attaches user to request
  */
-function authenticate(req, res, next) {
+const authenticate = async (req, res, next) => {
   try {
     const authHeader = req.headers.authorization;
 
     if (!authHeader) {
-      throw new AppError('No authorization header provided', 401, 'MISSING_AUTH_HEADER');
+      return errorResponse(res, 'Access denied. No token provided.', 401);
     }
 
-    // Support both "Bearer <token>" and just "<token>" formats
-    let token;
-    if (authHeader.startsWith('Bearer ')) {
-      token = authHeader.slice(7);
-    } else if (authHeader.startsWith('bearer ')) {
-      // Handle case-insensitive Bearer prefix
-      token = authHeader.slice(7);
-    } else {
-      token = authHeader;
+    if (!authHeader.startsWith('Bearer ')) {
+      return errorResponse(res, 'Invalid token format. Use Bearer <token>', 401);
     }
+
+    const token = authHeader.substring(7);
 
     if (!token || token.trim() === '') {
-      throw new AppError('No token provided', 401, 'MISSING_TOKEN');
+      return errorResponse(res, 'Access denied. Empty token provided.', 401);
     }
 
-    // Verify the token
-    const decoded = verifyToken(token.trim());
+    // Check expiration first to provide better error message
+    if (isTokenExpired(token)) {
+      return errorResponse(res, 'Token has expired. Please login again.', 401);
+    }
 
-    // Attach user info to request
-    req.user = {
-      userId: decoded.userId,
-      email: decoded.email,
-      iat: decoded.iat,
-      exp: decoded.exp
-    };
+    let decoded;
+    try {
+      decoded = verifyToken(token);
+    } catch (error) {
+      if (error.name === 'TokenExpiredError') {
+        return errorResponse(res, 'Token has expired. Please login again.', 401);
+      }
+      if (error.name === 'JsonWebTokenError') {
+        return errorResponse(res, 'Invalid token. Please login again.', 401);
+      }
+      throw error;
+    }
 
-    // Attach token info for potential refresh
-    req.tokenExpiringSoon = isTokenExpiringSoon(token.trim(), 30);
+    // Validate decoded token has required fields
+    if (!decoded || !decoded.id) {
+      return errorResponse(res, 'Invalid token structure.', 401);
+    }
+
+    // Find user and verify they still exist
+    const user = await User.findById(decoded.id).select('-password');
+
+    if (!user) {
+      return errorResponse(res, 'User not found. Account may have been deleted.', 401);
+    }
+
+    // Check if user account is active (if such field exists)
+    if (user.isActive === false) {
+      return errorResponse(res, 'Account is deactivated. Please contact support.', 401);
+    }
+
+    // Attach user and token info to request
+    req.user = user;
+    req.token = token;
+    req.tokenPayload = decoded;
 
     next();
   } catch (error) {
-    // Handle specific JWT errors
-    if (error.message === 'Token has expired') {
-      return sendError(res, 401, 'Token has expired', 'TOKEN_EXPIRED');
-    }
-    if (error.message === 'Invalid token') {
-      return sendError(res, 401, 'Invalid token', 'INVALID_TOKEN');
-    }
-    if (error.message === 'Token not yet valid') {
-      return sendError(res, 401, 'Token not yet valid', 'TOKEN_NOT_VALID_YET');
-    }
-    if (error instanceof AppError) {
-      return sendError(res, error.statusCode, error.message, error.code);
-    }
-    
-    // Generic authentication error
-    return sendError(res, 401, 'Authentication failed', 'AUTH_FAILED');
+    console.error('Authentication error:', error.message);
+    return errorResponse(res, 'Authentication failed. Please try again.', 500);
   }
-}
+};
 
 /**
  * Optional authentication middleware
- * Attaches user info if token is present and valid, but doesn't require it
+ * Attaches user if token is valid, but doesn't require it
  */
-function optionalAuth(req, res, next) {
+const optionalAuth = async (req, res, next) => {
   try {
     const authHeader = req.headers.authorization;
 
-    if (!authHeader) {
-      req.user = null;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
       return next();
     }
 
-    let token;
-    if (authHeader.toLowerCase().startsWith('bearer ')) {
-      token = authHeader.slice(7);
-    } else {
-      token = authHeader;
-    }
+    const token = authHeader.substring(7);
 
-    if (!token || token.trim() === '') {
-      req.user = null;
+    if (!token || token.trim() === '' || isTokenExpired(token)) {
       return next();
     }
 
-    const decoded = verifyToken(token.trim());
-    req.user = {
-      userId: decoded.userId,
-      email: decoded.email,
-      iat: decoded.iat,
-      exp: decoded.exp
-    };
-    req.tokenExpiringSoon = isTokenExpiringSoon(token.trim(), 30);
+    try {
+      const decoded = verifyToken(token);
+      
+      if (decoded && decoded.id) {
+        const user = await User.findById(decoded.id).select('-password');
+        
+        if (user && user.isActive !== false) {
+          req.user = user;
+          req.token = token;
+          req.tokenPayload = decoded;
+        }
+      }
+    } catch (error) {
+      // Silently ignore token errors for optional auth
+    }
+
+    next();
   } catch (error) {
-    // For optional auth, just set user to null on any error
-    req.user = null;
+    // Don't fail on optional auth errors
+    next();
   }
-
-  next();
-}
+};
 
 /**
- * Require specific user ID
- * Must be used after authenticate middleware
+ * Require specific roles middleware
+ * @param {...string} roles - Allowed roles
  */
-function requireUser(paramName = 'userId') {
+const requireRoles = (...roles) => {
   return (req, res, next) => {
     if (!req.user) {
-      return sendError(res, 401, 'Authentication required', 'AUTH_REQUIRED');
+      return errorResponse(res, 'Authentication required.', 401);
     }
 
-    const requestedUserId = req.params[paramName];
-    if (requestedUserId && requestedUserId !== req.user.userId) {
-      return sendError(res, 403, 'Access denied', 'FORBIDDEN');
+    const userRole = req.user.role || 'user';
+
+    if (!roles.includes(userRole)) {
+      return errorResponse(res, 'Insufficient permissions for this action.', 403);
     }
 
     next();
   };
-}
+};
 
 module.exports = {
   authenticate,
   optionalAuth,
-  requireUser
+  requireRoles
 };
